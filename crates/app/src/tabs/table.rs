@@ -46,6 +46,8 @@ pub struct TableTab {
     order: Vec<(String, bool)>,
     loading: bool,
     saving: bool,
+    /// The last save failed: auto-commit waits for a new edit instead of retrying every frame.
+    autocommit_failed: bool,
     error: Option<String>,
     last_sql: String,
     view: View,
@@ -94,6 +96,7 @@ impl TableTab {
             order: Vec::new(),
             loading: false,
             saving: false,
+            autocommit_failed: false,
             error: None,
             last_sql: String::new(),
             view: View::Grid,
@@ -169,6 +172,7 @@ impl TableTab {
 
     fn clear_edits(&mut self) {
         self.edits = Edits::default();
+        self.autocommit_failed = false;
         self.confirm_delete = None;
         self.form_row = None;
         self.cell_key = None;
@@ -230,10 +234,12 @@ impl TableTab {
                 self.saving = false;
                 match res {
                     Ok(n) => {
+                        self.autocommit_failed = false;
                         env.actions.push(Action::Notice(format!("{n} record salvati"), false));
                         self.reload(env, false);
                     }
                     Err(e) => {
+                        self.autocommit_failed = true;
                         self.error = Some(e.to_string());
                         env.actions.push(Action::Notice(format!("Modifiche non salvate: {e}"), true));
                     }
@@ -307,6 +313,7 @@ impl TableTab {
     /// Sets a cell by result-set column.
     fn set_cell(&mut self, row: usize, dc: usize, value: Option<String>) {
         let v = value.map_or(Value::Null, Value::Text);
+        self.autocommit_failed = false;
         let n = self.data.rows.len();
         if row >= n {
             if let Some(cell) = self.edits.inserted.get_mut(row - n).and_then(|r| r.get_mut(dc)) {
@@ -347,11 +354,13 @@ impl TableTab {
                 }
             }
             GridEvent::InsertRow => {
+                self.autocommit_failed = false;
                 self.edits.inserted.push(vec![None; self.columns.len()]);
                 self.grid.select_cell((n + self.edits.inserted.len() - 1) as u32, 0);
                 self.text_cache = None;
             }
             GridEvent::DeleteRows(rows) => {
+                self.autocommit_failed = false;
                 let mut ins: Vec<usize> = rows.iter().filter(|r| **r >= n).map(|r| r - n).collect();
                 ins.sort_unstable_by(|a, b| b.cmp(a));
                 for i in ins {
@@ -389,7 +398,7 @@ impl TableTab {
 
     /// Auto-commit: save the pending record once the cursor has left it.
     fn autocommit_tick(&mut self, env: &mut Env<'_>) {
-        if !self.autocommit || self.saving || self.loading || self.grid.is_editing() || self.confirm_delete.is_some() {
+        if !self.autocommit || self.autocommit_failed || self.saving || self.loading || self.grid.is_editing() || self.confirm_delete.is_some() {
             return;
         }
         let n = self.data.rows.len();
